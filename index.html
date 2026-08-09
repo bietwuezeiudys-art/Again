@@ -1,0 +1,631 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Bike Commute & Expense Tracker</title>
+    
+    <script>
+        // यहाँ अपनी Google Apps Script  वेब लिंक पेस्ट करें
+        const API_URL = "https://script.google.com/macros/s/AKfycbwcxzgejaTQbYHOBYjMQhoSDKvF25LceXSCTbz8O501xUFuseKF6NxJnl_kIjfO3DPq/exec";
+
+        // Global Variables
+        const START_DATE = '2026-08-01';
+        const INITIAL_END_DATE = '2026-08-10';
+        const FRIENDS = ['Aham', 'Amit', 'Swapnil'];
+        const DAILY_COST = 15;
+        const ADMIN_PASSWORD = "0852";
+
+        window.isAdmin = false;
+        window.appData = {};
+        window.rawAdvances = { Aham: 0, Amit: 0, Swapnil: 0 };
+        window.advanceLedger = {}; 
+        window.extraDaysCount = 0;
+
+        // पेज खुलते ही Google Sheet से डेटा लोड करें
+        window.addEventListener('DOMContentLoaded', () => {
+            loadDataFromCloud();
+        });
+
+        function loadDataFromCloud() {
+            fetch(API_URL)
+                .then(response => response.json())
+                .then(data => {
+                    if (data && data.appData) {
+                        window.appData = data.appData;
+                        window.rawAdvances = data.rawAdvances || window.rawAdvances;
+                        window.advanceLedger = data.advanceLedger || window.advanceLedger;
+                        window.extraDaysCount = data.extraDaysCount || 0;
+                    }
+                    initData();
+                    render();
+                })
+                .catch(err => {
+                    console.log("Loading from local fallback...");
+                    let local = JSON.parse(localStorage.getItem('bikeTrackerLocal')) || {};
+                    if(local.appData) {
+                        window.appData = local.appData;
+                        window.rawAdvances = local.rawAdvances || window.rawAdvances;
+                        window.advanceLedger = local.advanceLedger || window.advanceLedger;
+                        window.extraDaysCount = local.extraDaysCount || 0;
+                    }
+                    initData();
+                    render();
+                });
+        }
+
+        window.saveDataToCloud = function() {
+            let payload = {
+                appData: window.appData,
+                rawAdvances: window.rawAdvances,
+                advanceLedger: window.advanceLedger,
+                extraDaysCount: window.extraDaysCount
+            };
+
+            // लोकल बैकअप भी रख लें
+            localStorage.setItem('bikeTrackerLocal', JSON.stringify(payload));
+
+            // Google Sheet पर भेजें
+            fetch(API_URL, {
+                method: "POST",
+                mode: "no-cors",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(payload)
+            }).then(() => {
+                render();
+            }).catch(err => {
+                console.log("Sync failed!");
+            });
+        }
+
+        window.verifyAdmin = function() {
+            let pass = document.getElementById('adminPass').value;
+            if (pass === ADMIN_PASSWORD) {
+                window.isAdmin = true;
+                document.getElementById('adminBar').style.background = "#d1fae5";
+                document.getElementById('modeStatus').innerHTML = "🔓 <b>Admin Logged In:</b> Full Control Active";
+                document.getElementById('adminPass').value = '';
+                document.getElementById('advanceSection').style.display = 'block';
+                document.getElementById('addDateContainer').style.display = 'block';
+                render();
+                alert('Admin Logged In Successfully!');
+            } else {
+                alert('Incorrect Password!');
+            }
+        }
+
+        window.formatDate = function(dateObj) {
+            let year = dateObj.getFullYear();
+            let month = String(dateObj.getMonth() + 1).padStart(2, '0');
+            let day = String(dateObj.getDate()).padStart(2, '0');
+            return `${year}-${month}-${day}`;
+        }
+
+        window.getDatesList = function() {
+            let dates = [];
+            let start = new Date(START_DATE);
+            let end = new Date(INITIAL_END_DATE);
+            end.setDate(end.getDate() + window.extraDaysCount); 
+
+            let curr = new Date(start);
+            while (curr <= end) {
+                dates.push(formatDate(curr));
+                curr.setDate(curr.getDate() + 1);
+            }
+            return dates;
+        }
+
+        window.addMoreDays = function(days) {
+            if (!window.isAdmin) return;
+            window.extraDaysCount += days;
+            initData();
+            window.saveDataToCloud();
+            render();
+        }
+
+        window.initData = function() {
+            let dates = getDatesList();
+            let updated = false;
+            dates.forEach(dateStr => {
+                if (!window.appData[dateStr]) {
+                    window.appData[dateStr] = {
+                        holiday: false,
+                        Aham: { attend: false, paid: false },
+                        Amit: { attend: false, paid: false },
+                        Swapnil: { attend: false, paid: false }
+                    };
+                    updated = true;
+                }
+            });
+            if(updated) {
+                window.saveDataToCloud();
+            }
+        }
+
+        window.getRemainingAdvance = function(person) {
+            let dates = getDatesList();
+            let totalAdded = window.rawAdvances[person] || 0;
+            let deductionCount = 0;
+            
+            dates.forEach(dateStr => {
+                let key = `${dateStr}_${person}`;
+                if (window.advanceLedger[key]) {
+                    deductionCount++;
+                }
+            });
+
+            let netAdvance = totalAdded - (deductionCount * DAILY_COST);
+            return netAdvance > 0 ? netAdvance : 0;
+        }
+
+        window.addAdvancePayment = function() {
+            if (!window.isAdmin) return;
+            let person = document.getElementById('advPerson').value;
+            let amount = parseInt(document.getElementById('advAmount').value);
+
+            if (isNaN(amount) || amount <= 0) {
+                alert('Please enter a valid amount.');
+                return;
+            }
+
+            window.rawAdvances[person] += amount;
+
+            let dates = getDatesList();
+            dates.forEach(dateStr => {
+                let dayData = window.appData[dateStr];
+                let ledgerKey = `${dateStr}_${person}`;
+                
+                if (dayData && !dayData.holiday && dayData[person].attend && !dayData[person].paid) {
+                    if (getRemainingAdvance(person) >= DAILY_COST) {
+                        dayData[person].paid = true;
+                        window.advanceLedger[ledgerKey] = true;
+                    }
+                }
+            });
+
+            window.saveDataToCloud();
+            document.getElementById('advAmount').value = '';
+            alert(`${person} के लिए ₹${amount} जोड़ दिया गया है!`);
+        }
+
+        window.toggleHoliday = function(dateStr) {
+            if (!window.isAdmin) return;
+            let isNowHoliday = !window.appData[dateStr].holiday;
+            window.appData[dateStr].holiday = isNowHoliday;
+            
+            FRIENDS.forEach(person => {
+                if (isNowHoliday) {
+                    let key = `${dateStr}_${person}`;
+                    if (window.advanceLedger[key]) {
+                        delete window.advanceLedger[key]; 
+                    }
+                    window.appData[dateStr][person].attend = false;
+                    window.appData[dateStr][person].paid = false;
+                }
+            });
+
+            window.saveDataToCloud();
+            render();
+        }
+
+        window.updateField = function(dateStr, person, field, value) {
+            if (!window.isAdmin) return;
+            
+            if (field === 'attend') {
+                window.appData[dateStr][person].attend = value;
+                let ledgerKey = `${dateStr}_${person}`;
+
+                if (value === true) {
+                    let currentBalance = getRemainingAdvance(person);
+                    
+                    if (currentBalance >= DAILY_COST) {
+                        window.appData[dateStr][person].paid = true;
+                        if (!window.advanceLedger[ledgerKey]) {
+                            window.advanceLedger[ledgerKey] = true; 
+                        }
+                    } else {
+                        window.appData[dateStr][person].paid = false;
+                        if (window.advanceLedger[ledgerKey]) {
+                            delete window.advanceLedger[ledgerKey];
+                        }
+                    }
+                } else {
+                    window.appData[dateStr][person].paid = false;
+                    if (window.advanceLedger[ledgerKey]) {
+                        delete window.advanceLedger[ledgerKey];
+                    }
+                }
+            } else if (field === 'paid') {
+                window.appData[dateStr][person].paid = value;
+                let ledgerKey = `${dateStr}_${person}`;
+                if (value && window.appData[dateStr][person].attend) {
+                    let currentBalance = getRemainingAdvance(person);
+                    if (currentBalance >= DAILY_COST && !window.advanceLedger[ledgerKey]) {
+                        window.advanceLedger[ledgerKey] = true;
+                    }
+                } else if (!value) {
+                    if (window.advanceLedger[ledgerKey]) {
+                        delete window.advanceLedger[ledgerKey];
+                    }
+                }
+            }
+            
+            window.saveDataToCloud();
+            render();
+        }
+
+        function calculateDashboard() {
+            let stats = {
+                Aham: { totalPaid: 0, pending: 0 },
+                Amit: { totalPaid: 0, pending: 0 },
+                Swapnil: { totalPaid: 0, pending: 0 }
+            };
+
+            let dates = getDatesList();
+
+            dates.forEach(dateStr => {
+                let dayData = window.appData[dateStr];
+                if (dayData && !dayData.holiday) {
+                    FRIENDS.forEach(person => {
+                        if (dayData[person].attend) {
+                            if (dayData[person].paid) {
+                                stats[person].totalPaid += DAILY_COST;
+                            } else {
+                                stats[person].pending += DAILY_COST;
+                            }
+                        }
+                    });
+                }
+            });
+
+            FRIENDS.forEach(person => {
+                stats[person].netPending = stats[person].pending;
+            });
+
+            return stats;
+        }
+
+        function renderDashboard() {
+            let stats = calculateDashboard();
+            let html = '';
+            FRIENDS.forEach(person => {
+                let currentAdv = getRemainingAdvance(person);
+                html += `
+                    <div class="card">
+                        <h3>${person}</h3>
+                        <div class="stat-row"><span>Total Paid:</span> <strong>₹${stats[person].totalPaid}</strong></div>
+                        <div class="stat-row"><span>Pending Dues:</span> <strong style="color: var(--danger);">₹${stats[person].netPending}</strong></div>
+                        <div class="stat-row"><span>Advance Balance:</span> <strong style="color: var(--success);">₹${currentAdv}</strong></div>
+                    </div>
+                `;
+            });
+            document.getElementById('dashboard').innerHTML = html;
+        }
+
+        function renderTable() {
+            let dates = getDatesList();
+            let tbody = document.getElementById('tableBody');
+            tbody.innerHTML = '';
+
+            let disabledAttr = window.isAdmin ? '' : 'disabled';
+
+            dates.forEach(dateStr => {
+                let dayData = window.appData[dateStr];
+                if (!dayData) return;
+                let isHoliday = dayData.holiday;
+
+                let row = document.createElement('tr');
+                if (isHoliday) {
+                    row.classList.add('holiday-row');
+                }
+
+                let personColumnsHTML = '';
+                if (isHoliday) {
+                    personColumnsHTML = `
+                        <td colspan="3" class="person-group holiday-text">
+                            🏖️ Holiday (No Commute / No Dues)
+                        </td>
+                    `;
+                } else {
+                    FRIENDS.forEach(person => {
+                        personColumnsHTML += `
+                            <td class="person-group">
+                                <input type="checkbox" ${dayData[person].attend ? 'checked' : ''} ${disabledAttr} onchange="updateField('${dateStr}', '${person}', 'attend', this.checked)"> Attend &nbsp;|&nbsp;
+                                <input type="checkbox" ${dayData[person].paid ? 'checked' : ''} ${disabledAttr} onchange="updateField('${dateStr}', '${person}', 'paid', this.checked)"> Paid
+                            </td>
+                        `;
+                    });
+                }
+
+                row.innerHTML = `
+                    <td><strong>${dateStr}</strong></td>
+                    <td><input type="checkbox" ${isHoliday ? 'checked' : ''} ${disabledAttr} onchange="toggleHoliday('${dateStr}')"> Holiday</td>
+                    ${personColumnsHTML}
+                    <td class="action-btns">
+                        <button class="btn-save" onclick="loadDataFromCloud()">Refresh</button>
+                    </td>
+                `;
+                tbody.appendChild(row);
+            });
+        }
+
+        window.render = function() {
+            if(!window.appData) return;
+            renderDashboard();
+            renderTable();
+        }
+    </script>
+
+    <style>
+        :root {
+            --primary: #4f46e5;
+            --primary-hover: #4338ca;
+            --bg-color: #f8fafc;
+            --card-bg: #ffffff;
+            --text-color: #1e293b;
+            --border-color: #e2e8f0;
+            --success: #10b981;
+            --danger: #ef4444;
+        }
+
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background-color: var(--bg-color);
+            color: var(--text-color);
+            margin: 0;
+            padding: 20px;
+        }
+
+        .container {
+            max-width: 1200px;
+            margin: 0 auto;
+        }
+
+        header {
+            text-align: center;
+            margin-bottom: 20px;
+        }
+
+        header h1 {
+            color: var(--primary);
+            margin-bottom: 5px;
+        }
+
+        .admin-bar {
+            background: #e0e7ff;
+            padding: 12px 20px;
+            border-radius: 8px;
+            margin-bottom: 25px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            border: 1px solid #c7d2fe;
+        }
+
+        .admin-bar input {
+            padding: 8px 12px;
+            border: 1px solid var(--border-color);
+            border-radius: 6px;
+            font-size: 14px;
+        }
+
+        .admin-bar button {
+            padding: 8px 16px;
+            background: var(--primary);
+            color: white;
+            border: none;
+            border-radius: 6px;
+            cursor: pointer;
+            font-weight: 600;
+        }
+
+        .admin-bar button:hover {
+            background: var(--primary-hover);
+        }
+
+        .dashboard {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+            gap: 20px;
+            margin-bottom: 30px;
+        }
+
+        .card {
+            background: var(--card-bg);
+            padding: 20px;
+            border-radius: 12px;
+            box-shadow: 0 4px 6px -1px rgb(0 0 0 / 0.1);
+            border: 1px solid var(--border-color);
+        }
+
+        .card h3 {
+            margin-top: 0;
+            color: var(--primary);
+            border-bottom: 2px solid var(--border-color);
+            padding-bottom: 8px;
+        }
+
+        .stat-row {
+            display: flex;
+            justify-content: space-between;
+            margin: 10px 0;
+            font-size: 15px;
+        }
+
+        .advance-section {
+            background: var(--card-bg);
+            padding: 20px;
+            border-radius: 12px;
+            margin-bottom: 30px;
+            box-shadow: 0 4px 6px -1px rgb(0 0 0 / 0.1);
+            border: 1px solid var(--border-color);
+        }
+
+        .advance-form {
+            display: flex;
+            gap: 15px;
+            flex-wrap: wrap;
+            margin-top: 15px;
+        }
+
+        .advance-form select, .advance-form input, .advance-form button {
+            padding: 10px;
+            border-radius: 6px;
+            border: 1px solid var(--border-color);
+            font-size: 14px;
+        }
+
+        .advance-form button {
+            background: var(--primary);
+            color: white;
+            border: none;
+            cursor: pointer;
+            font-weight: 600;
+        }
+
+        .advance-form button:hover {
+            background: var(--primary-hover);
+        }
+
+        .table-container {
+            background: var(--card-bg);
+            border-radius: 12px;
+            box-shadow: 0 4px 6px -1px rgb(0 0 0 / 0.1);
+            overflow-x: auto;
+            border: 1px solid var(--border-color);
+            max-height: 500px;
+            overflow-y: auto;
+            margin-bottom: 20px;
+        }
+
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            text-align: left;
+            font-size: 14px;
+        }
+
+        th, td {
+            padding: 12px 15px;
+            border-bottom: 1px solid var(--border-color);
+        }
+
+        th {
+            background-color: #f1f5f9;
+            color: #475569;
+            position: sticky;
+            top: 0;
+            z-index: 10;
+        }
+
+        .person-group {
+            border-left: 2px solid var(--border-color);
+        }
+
+        .action-btns button {
+            padding: 6px 12px;
+            border-radius: 4px;
+            border: none;
+            cursor: pointer;
+            font-weight: 600;
+            margin-right: 5px;
+        }
+
+        .btn-save { background: var(--success); color: white; }
+
+        .add-date-container {
+            text-align: center;
+            margin-top: 20px;
+        }
+
+        .btn-add-dates {
+            background-color: var(--primary);
+            color: white;
+            padding: 12px 24px;
+            font-size: 16px;
+            font-weight: bold;
+            border: none;
+            border-radius: 8px;
+            cursor: pointer;
+            box-shadow: 0 4px 6px -1px rgb(0 0 0 / 0.1);
+        }
+
+        .btn-add-dates:hover {
+            background-color: var(--primary-hover);
+        }
+
+        input[type="checkbox"] {
+            transform: scale(1.2);
+            cursor: pointer;
+        }
+        
+        .holiday-row {
+            background-color: #f8fafc;
+            color: #94a3b8;
+        }
+        .holiday-text {
+            font-style: italic;
+            color: #ef4444;
+            font-weight: bold;
+        }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <header>
+        <h1>Bike Commute Tracker</h1>
+        <p>Aham, Amit, and Swapnil | Google Sheets Synced</p>
+    </header>
+
+    <!-- Admin Login Bar -->
+    <div class="admin-bar" id="adminBar">
+        <span id="modeStatus">🔒 <b>Admin Login:</b> View Only Mode</span>
+        <div>
+            <input type="password" id="adminPass" placeholder="Enter Password">
+            <button onclick="verifyAdmin()">Login</button>
+        </div>
+    </div>
+
+    <!-- Dashboard Summary -->
+    <div class="dashboard" id="dashboard"></div>
+
+    <!-- Advance Payment Management -->
+    <div class="advance-section" id="advanceSection" style="display: none;">
+        <h3>Add Advance Payment (₹15 / Day Coverage & Clears Pending Dues)</h3>
+        <div class="advance-form">
+            <select id="advPerson">
+                <option value="Aham">Aham</option>
+                <option value="Amit">Amit</option>
+                <option value="Swapnil">Swapnil</option>
+            </select>
+            <input type="number" id="advAmount" placeholder="Enter Amount (₹)" min="1" step="1">
+            <button onclick="addAdvancePayment()">Add Advance & Sync</button>
+        </div>
+    </div>
+
+    <!-- Main Tracker Table -->
+    <div class="table-container">
+        <table id="trackerTable">
+            <thead>
+                <tr>
+                    <th>Date</th>
+                    <th>Holiday / Bunk</th>
+                    <th class="person-group">Aham (Attend / Paid)</th>
+                    <th class="person-group">Amit (Attend / Paid)</th>
+                    <th class="person-group">Swapnil (Attend / Paid)</th>
+                    <th>Actions</th>
+                </tr>
+            </thead>
+            <tbody id="tableBody"></tbody>
+        </table>
+    </div>
+
+    <!-- Add Date Button Container -->
+    <div class="add-date-container" id="addDateContainer" style="display: none;">
+        <button class="btn-add-dates" onclick="addMoreDays(5)">+ Add 5 More Days</button>
+    </div>
+</div>
+
+</body>
+</html>
